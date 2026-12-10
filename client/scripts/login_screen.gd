@@ -19,6 +19,9 @@ var new_pin: LineEdit
 var new_pin_again: LineEdit
 var create_button: Button
 var note: Label
+var oauth_button: Button
+var oauth_provider: Dictionary = {}
+var _web_auth_callback
 var chosen := ""
 var busy := false
 ## The last reply that logged in, for the game (created: a new character).
@@ -63,6 +66,10 @@ func _ready() -> void:
 	login_button = world.button("登录",submit_login)
 	login_button.name = "LoginButton"
 	row.add_child(login_button)
+	oauth_button = world.button("使用 8BitGo 账号登录",submit_8bitgo)
+	oauth_button.name = "Login8BitGoButton"
+	oauth_button.hide()
+	column.add_child(oauth_button)
 	error = world.text("",14)
 	error.name = "LoginError"
 	error.add_theme_color_override("font_color",Color("ff8a70"))
@@ -105,6 +112,9 @@ func _field(node_name: String, placeholder: String, secret: bool) -> LineEdit:
 ## The server wants a login: {profiles: [{name, admin, online}], allow_create, reason?}.
 func open(info: Dictionary) -> void:
 	busy = false
+	var provider = info.get("login_provider",{})
+	oauth_provider = provider if provider is Dictionary else {}
+	oauth_button.visible = OS.has_feature("web") and not str(oauth_provider.get("client_id","" )).is_empty() and not str(oauth_provider.get("redirect_uri","" )).is_empty()
 	var profiles: Array = info.get("profiles",[])
 	for child in list.get_children():child.queue_free()
 	for entry in profiles:
@@ -142,6 +152,7 @@ func _refresh() -> void:
 		if child is Button:child.modulate = Color("f8d678") if child.name=="Profile_"+chosen else Color.WHITE
 	chosen_label.text = "角色：%s" % chosen if not chosen.is_empty() else "先点一个角色。"
 	login_button.disabled = busy or chosen.is_empty()
+	oauth_button.disabled = busy
 	create_button.disabled = busy
 
 func submit_login() -> void:
@@ -157,6 +168,66 @@ func submit_create() -> void:
 		error.text = "两次输入的 PIN 不一样。"
 		return
 	_send({"type":"create_profile","name":new_name.text.strip_edges(),"pin":new_pin.text.strip_edges()})
+
+func submit_8bitgo() -> void:
+	if busy:return
+	if not OS.has_feature("web"):
+		error.text = "8BitGo 账号登录仅在 HTTPS 网页版可用。"
+		return
+	if not str(game_remote_url()).begins_with("wss://"):
+		error.text = "当前连接不是加密游戏连接，暂不能传送登录凭据。"
+		return
+	var expected_redirect := str(JavaScriptBridge.eval("window.location.origin + '/8bitgo-oauth-callback.html'",true))
+	var client_id := str(oauth_provider.get("client_id",""))
+	var redirect_uri := str(oauth_provider.get("redirect_uri",""))
+	if client_id.is_empty() or redirect_uri!=expected_redirect:
+		error.text = "8BitGo 登录回调配置不匹配，请联系管理员。"
+		return
+	_web_auth_callback = JavaScriptBridge.create_callback(_on_8bitgo_login)
+	JavaScriptBridge.get_interface("window").stoneAge8BitGoLoginDone = _web_auth_callback
+	var options := JSON.stringify({"clientId":client_id,"redirectUri":redirect_uri})
+	var js := """
+		(async function () {
+			try {
+				const sdk = window.EightBitGoGameSDK;
+				if (!sdk || typeof sdk.createLoginClient !== 'function') throw new Error('8BitGo 登录 SDK 尚未加载');
+				const result = await sdk.createLoginClient(%s).login();
+				window.stoneAge8BitGoLoginDone(JSON.stringify({ok:true,token:result.accessToken}));
+			} catch (error) {
+				window.stoneAge8BitGoLoginDone(JSON.stringify({ok:false,error:String(error && error.message || error)}));
+			}
+		})();
+	""" % options
+	busy = true
+	error.text = "正在打开 8BitGo 登录…"
+	_refresh()
+	JavaScriptBridge.eval(js)
+
+func game_remote_url() -> String:
+	return str(world.get("remote_url")) if is_instance_valid(world) else ""
+
+func _on_8bitgo_login(arguments: Array) -> void:
+	# 登录失败也要释放 JavaScriptBridge 回调，避免重试时旧闭包一直挂在页面全局。
+	JavaScriptBridge.get_interface("window").stoneAge8BitGoLoginDone = null
+	_web_auth_callback = null
+	if arguments.is_empty():
+		busy = false
+		error.text = "8BitGo 登录没有返回结果。"
+		_refresh()
+		return
+	var result = JSON.parse_string(str(arguments[0]))
+	if not result is Dictionary or not bool(result.get("ok",false)):
+		busy = false
+		error.text = str(result.get("error","8BitGo 登录失败。")) if result is Dictionary else "8BitGo 登录没有返回有效结果。"
+		_refresh()
+		return
+	var token := str(result.get("token",""))
+	if token.is_empty():
+		busy = false
+		error.text = "8BitGo 登录令牌为空，请重试。"
+		_refresh()
+		return
+	link.login({"type":"login_8bitgo","token":token},_on_reply)
 
 func _send(command: Dictionary) -> void:
 	busy = true

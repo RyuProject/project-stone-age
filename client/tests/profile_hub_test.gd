@@ -12,6 +12,7 @@ extends SceneTree
 ## remote_login_test covers the WebSocket and the client's login screen).
 const Accounts = preload("res://server/accounts.gd")
 const ProfileHub = preload("res://server/profile_hub.gd")
+const LoginScreen = preload("res://scripts/login_screen.gd")
 const SaveBackups = preload("res://server/save_backups.gd")
 const SaveLock = preload("res://server/save_lock.gd")
 const FastHuntShare = preload("res://server/fast_hunt_share.gd")
@@ -37,6 +38,7 @@ static func remove_tree(folder: String) -> void:
 	DirAccess.remove_absolute(folder)
 
 func run() -> void:
+	check(LoginScreen != null,"the login screen and 8BitGo button script loads")
 	dir = "user://profile-hub-test-%d" % OS.get_process_id()
 	remove_tree(dir)
 	DirAccess.make_dir_recursive_absolute(dir)
@@ -82,6 +84,18 @@ func accounts() -> void:
 	check(token.length()==32 and book.verify_token("nicholas",token).ok,"a device token logs in without the PIN")
 	check(not FileAccess.get_file_as_string(path).contains(token),"the file keeps only the token's hash")
 	check(not book.verify_token("小明",token).ok and not book.verify_token("nicholas","").ok,"a token belongs to its own profile")
+	var external_id := "8bitgo-user-identity-test-9f2c"
+	var linked := book.create_or_find_8bitgo_profile(external_id)
+	check(linked.ok and linked.created and not linked.entry.admin,"first 8BitGo login creates a separate non-admin game role")
+	var linked_again := book.create_or_find_8bitgo_profile(external_id)
+	check(linked_again.ok and not linked_again.created and linked_again.entry.id==linked.entry.id,"the same 8BitGo identity returns to its existing role")
+	var linked_save := book.save_path(linked.entry)
+	var restored_book = Accounts.new(path,clock)
+	var restored_loaded: bool = restored_book.load_file()
+	var restored_link: Dictionary = restored_book.create_or_find_8bitgo_profile(external_id) if restored_loaded else {}
+	check(restored_loaded and restored_link.get("ok",false) and restored_book.save_path(restored_link.entry)==linked_save,"the 8BitGo identity keeps the same server save after restart")
+	var account_text := FileAccess.get_file_as_string(path)
+	check(not account_text.contains(external_id) and account_text.contains(external_id.sha256_text()),"the account file stores only the 8BitGo identity hash")
 	for i in range(Accounts.MAX_TOKENS):book.issue_token("nicholas")
 	check(not book.verify_token("nicholas",token).ok and book.by_id("nicholas").tokens.size()==Accounts.MAX_TOKENS,"only the newest %d devices are remembered" % Accounts.MAX_TOKENS)
 	var kept: String = book.issue_token("p1")
@@ -92,6 +106,16 @@ func accounts() -> void:
 	book.data.allow_create = false
 	book.save_file()
 	check(not book.create("客人","1234").ok and book.create("客人","1234",false).ok,"with allow_create off only the tool adds characters")
+	var oauth_after_close := book.create_or_find_8bitgo_profile("another-8bitgo-user")
+	var oauth_existing_after_close := book.create_or_find_8bitgo_profile(external_id)
+	check(oauth_after_close.ok and oauth_after_close.created and oauth_existing_after_close.ok and not oauth_existing_after_close.created,"an authenticated 8BitGo user can create a role despite manual creation being disabled")
+	var full_book = Accounts.new(dir.path_join("full-accounts.json"),clock)
+	full_book.load_file()
+	var filled := true
+	for i in range(Accounts.MAX_PROFILES):
+		if not full_book.create("Role%02d" % i,"1234",false).ok:filled = false
+	var beyond_manual_limit: Dictionary = full_book.create_or_find_8bitgo_profile("authenticated-over-limit-user")
+	check(filled and beyond_manual_limit.ok and beyond_manual_limit.created and full_book.profiles().size()==Accounts.MAX_PROFILES+1,"an authenticated 8BitGo user can create a role beyond the manual profile limit")
 	# The tool edits the file while a server runs: the server sees it at the next login.
 	var tool = Accounts.new(path,clock)
 	tool.load_file()
@@ -145,6 +169,13 @@ func routing() -> void:
 	hub.outgoing.connect(wire.take)
 	var hello: Dictionary = hub.handle(1,{"type":"hello","protocol":1,"seq":1})
 	check(hello.ok and hello.login_required and hello.profiles.is_empty() and hello.allow_create and not hello.has("snapshot"),"hello asks a new device to log in or create a character")
+	check(not hello.has("login_provider"),"8BitGo login is hidden until the server has an AppID")
+	OS.set_environment("STONEAGE_8BITGO_CLIENT_ID","app_stoneage_test")
+	var oauth_hello: Dictionary = hub.handle(9,{"type":"hello","protocol":1})
+	check(oauth_hello.get("login_provider",{}).get("client_id","")=="app_stoneage_test" and oauth_hello.login_provider.redirect_uri=="https://stoneage.8bitgo.com/8bitgo-oauth-callback.html","configured hello advertises only the public AppID and fixed HTTPS callback")
+	var bad_oauth: Dictionary = await hub.login_8bitgo(10,{"type":"login_8bitgo","token":"short"},WebSocketPeer.new())
+	check(not bad_oauth.ok and str(bad_oauth.reason).contains("令牌无效") and hub.profile_of(10).is_empty(),"short OAuth tokens are rejected before external verification")
+	OS.set_environment("STONEAGE_8BITGO_CLIENT_ID","")
 	var refused: Dictionary = hub.handle(1,{"type":"heal","seq":2})
 	check(not refused.ok and refused.get("login_required",false),"nothing else is accepted before a login")
 	var alice: Dictionary = hub.handle(1,{"type":"create_profile","name":"Alice","pin":"1111","seq":3})

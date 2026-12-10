@@ -27,6 +27,8 @@ const Presence = preload("res://server/presence.gd")
 const Party = preload("res://server/party.gd")
 const PartyBattles = preload("res://server/party_battles.gd")
 const AutomationSettings = preload("res://scripts/automation_settings.gd")
+const EIGHTBITGO_ME_URL := "https://8bitgo.com/api/open/v1/me"
+const DEFAULT_EIGHTBITGO_REDIRECT_URI := "https://stoneage.8bitgo.com/8bitgo-oauth-callback.html"
 
 var accounts
 ## id -> Backend, for every profile opened since the server started.
@@ -59,6 +61,8 @@ var battle_clock: Callable = Clock.ticks_msec
 var _party_sent: Dictionary = {}
 var _party_tick_msec := -100000
 var _stopped := false
+## 每连接一个登录请求；全局并发上限避免未登录连接借身份校验放大外部请求。
+var _oauth_pending: Dictionary = {}
 
 func _init(accounts_path: String = "", fake_clock: Callable = Callable()) -> void:
 	accounts = Accounts.new(accounts_path,fake_clock)
@@ -243,8 +247,77 @@ func _hello(connection: int, command: Dictionary) -> Dictionary:
 		if checked.ok:return _enter(connection,checked.entry,str(login.token))
 		reason = str(checked.reason)
 	var reply := {"ok":true,"login_required":true,"profiles":_listing(),"allow_create":accounts.allow_create()}
+	var provider := _8bitgo_login_provider()
+	if not provider.is_empty():reply.login_provider = provider
 	if not reason.is_empty():reply.reason = reason
 	return reply
+
+func _8bitgo_login_provider() -> Dictionary:
+	var client_id := OS.get_environment("STONEAGE_8BITGO_CLIENT_ID").strip_edges()
+	if client_id.is_empty() or client_id.length() > 128:return {}
+	var redirect_uri := OS.get_environment("STONEAGE_8BITGO_REDIRECT_URI").strip_edges()
+	if redirect_uri.is_empty():redirect_uri = DEFAULT_EIGHTBITGO_REDIRECT_URI
+	if not redirect_uri.begins_with("https://") or redirect_uri.contains("#"):return {}
+	return {"name":"8BitGo","client_id":client_id,"redirect_uri":redirect_uri}
+
+## OAuth 登录必须异步向固定的 8BitGo 身份端点验令牌；不信任客户端发来的 user_id。
+func login_8bitgo(connection: int, command: Dictionary, transport: WebSocketPeer) -> Dictionary:
+	var token := str(command.get("token",""))
+	var provider := _8bitgo_login_provider()
+	var failure := ""
+	if provider.is_empty():failure = "8BitGo 账号登录尚未配置。"
+	elif not _connections.get(connection,{}).is_empty():failure = "此连接已经登录。"
+	elif _oauth_pending.has(connection):failure = "正在验证登录，请稍候。"
+	elif _oauth_pending.size() >= 4:failure = "登录请求较多，请稍后重试。"
+	elif token.length() < 32 or token.length() > 16384 or RegEx.create_from_string("^[A-Za-z0-9._~-]+$").search(token)==null:
+		failure = "8BitGo 登录令牌无效，请重新授权。"
+	if not failure.is_empty():return _oauth_reply(command,failure)
+	_oauth_pending[connection] = true
+	var identity := await _verify_8bitgo_token(token,str(provider.client_id))
+	_oauth_pending.erase(connection)
+	# 授权期间玩家可能关闭页面；断开的连接不能触发建档或留下孤立会话。
+	if not is_instance_valid(transport) or transport.get_ready_state()!=WebSocketPeer.STATE_OPEN:return {}
+	if not identity.ok:return _oauth_reply(command,str(identity.reason))
+	accounts.reload_if_changed()
+	var account: Dictionary = accounts.create_or_find_8bitgo_profile(str(identity.user_id))
+	if not account.ok:return _oauth_reply(command,str(account.reason))
+	var remembered_token: String = accounts.issue_token(str(account.entry.id))
+	var reply := _enter(connection,account.entry,remembered_token)
+	if bool(account.get("created",false)):
+		reply.created = true
+		print("[8BitGo] 已创建普通游戏角色。")
+	reply.seq = command.get("seq",0)
+	reply.type = "ack"
+	reply.v = Backend.PROTOCOL
+	return reply
+
+func _verify_8bitgo_token(token: String, expected_client_id: String) -> Dictionary:
+	var request := HTTPRequest.new()
+	request.timeout = 8.0
+	request.max_redirects = 0
+	request.body_size_limit = 65536
+	add_child(request)
+	var err := request.request(EIGHTBITGO_ME_URL,["Accept: application/json","Authorization: Bearer "+token],HTTPClient.METHOD_GET)
+	if err!=OK:
+		request.queue_free()
+		return {"ok":false,"reason":"无法连接 8BitGo 验证登录，请重试。"}
+	var outcome: Array = await request.request_completed
+	request.queue_free()
+	if outcome.size()<4 or int(outcome[0])!=HTTPRequest.RESULT_SUCCESS:
+		return {"ok":false,"reason":"8BitGo 验证登录失败，请重试。"}
+	var status := int(outcome[1])
+	if status!=200:
+		return {"ok":false,"reason":"8BitGo 登录已失效或未获授权，请重新登录。"}
+	var body: Variant = JSON.parse_string((outcome[3] as PackedByteArray).get_string_from_utf8())
+	if not body is Dictionary:return {"ok":false,"reason":"8BitGo 验证服务返回了无效响应。"}
+	var scopes := str(body.get("scope"," ")).split(" ",false)
+	var user_id := str(body.get("user_id",""))
+	if body.get("kind","")!="user" or str(body.get("client_id",""))!=expected_client_id or not "profile" in scopes or user_id.is_empty():
+		return {"ok":false,"reason":"8BitGo 授权信息不完整，请重新授权。"}
+	return {"ok":true,"user_id":user_id}
+
+func _oauth_reply(command: Dictionary, reason: String) -> Dictionary:
+	return {"ok":false,"reason":reason,"seq":command.get("seq",0),"type":"rejected","v":Backend.PROTOCOL}
 
 func _login(connection: int, command: Dictionary) -> Dictionary:
 	accounts.reload_if_changed()

@@ -28,7 +28,7 @@ mkdir -p build/web-export
 # Loaded in <head> before the engine (export preset html/head_include): keeps
 # sound alive across system audio interruptions (web/audio_session.js) and
 # caches packs outside user:// (web/pack_store.js).
-cp web/audio_session.js web/pack_store.js build/web-export/
+cp web/audio_session.js web/pack_store.js web/8bitgo-oauth-callback.html web/8bitgo-oauth-callback.js web/_headers build/web-export/
 # Packs are built beside the served set and swapped in only when complete, so
 # a failed or interrupted build never leaves a page without packs.json. The new
 # set starts as a copy-on-write clone of the served one; unchanged packs stay.

@@ -143,11 +143,20 @@ func _receive(peer: WebSocketPeer, text: String) -> void:
 	# Connection ownership is transport identity, never a client-provided tag.
 	command["_quest_connection"]=peer.get_instance_id()
 	command.erase("_fee_binding")
+	if hub!=null and str(command.get("type",""))=="login_8bitgo":
+		_receive_8bitgo_login(peer,command)
+		return
 	if hub==null and str(command.get("type","")) in ["permit_shop_open","permit_shop_choose","permit_shop_cancel","quest_close"]:command["_fee_binding"]=backend._fee_bindings.get(peer.get_instance_id())
 	# Events raised by the command reach every client before this reply.
 	var reply: Dictionary = hub.handle(peer.get_instance_id(),command) if hub!=null else backend.handle(command)
 	reply.reply = true
 	if peer.get_ready_state()==WebSocketPeer.STATE_OPEN:_send(peer,reply)
+
+func _receive_8bitgo_login(peer: WebSocketPeer, command: Dictionary) -> void:
+	var reply: Dictionary = await hub.login_8bitgo(peer.get_instance_id(),command,peer)
+	if reply.is_empty() or peer.get_ready_state()!=WebSocketPeer.STATE_OPEN:return
+	reply.reply = true
+	_send(peer,reply)
 
 func _on_event(message: Dictionary) -> void:
 	for peer in _clients:

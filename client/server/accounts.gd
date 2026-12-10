@@ -75,12 +75,19 @@ func _validate(value: Dictionary) -> String:
 	var ids := {}
 	var names := {}
 	var saves := {}
+	var oauth_subjects := {}
 	for entry in value.get("profiles",[]):
 		if not entry is Dictionary:return "条目格式不对"
 		for field in ["id","name","salt","pin"]:
 			if not entry.get(field) is String or str(entry.get(field)).is_empty():return "缺少 %s" % field
 		var key := str(entry.name).to_lower()
 		if ids.has(entry.id) or names.has(key):return "名字重复：%s" % entry.name
+		var subject_hash := str(entry.get("8bitgo_subject_hash",""))
+		if not subject_hash.is_empty():
+			var subject_regex := RegEx.create_from_string("^[a-f0-9]{64}$")
+			if subject_regex.search(subject_hash)==null:return "8BitGo 账号绑定格式不对：%s" % entry.name
+			if oauth_subjects.has(subject_hash):return "8BitGo 账号绑定重复：%s" % entry.name
+			oauth_subjects[subject_hash] = true
 		var save := save_path(entry)
 		if saves.has(save):return "两个角色用同一个存档：%s" % save
 		ids[entry.id] = true
@@ -186,6 +193,33 @@ func create(name: String, pin: String, from_client: bool = true, admin: Variant 
 		profiles().erase(entry)
 		return {"ok":false,"reason":"无法写入账号文件。"}
 	return {"ok":true,"entry":entry}
+
+## 8BitGo 登录只绑定稳定账号标识的哈希；首次登录新建普通角色，不能借 OAuth 成为管理员。
+func create_or_find_8bitgo_profile(user_id: String) -> Dictionary:
+	var subject := user_id.strip_edges()
+	if subject.is_empty() or subject.length() > 200:return {"ok":false,"reason":"8BitGo 账号标识无效。"}
+	var subject_hash := subject.sha256_text()
+	for entry in profiles():
+		if str(entry.get("8bitgo_subject_hash",""))==subject_hash:return {"ok":true,"entry":entry,"created":false}
+	# 8BitGo 已完成账号认证；此处的 allow_create 只管手动建角，不能把已登录玩家挡在游戏外。
+	var name := "8BG-"+subject_hash.substr(0,12)
+	if not find(name).is_empty():return {"ok":false,"reason":"无法为 8BitGo 账号创建唯一角色名，请联系管理员。"}
+	var salt := random_hex()
+	var entry := {
+		"id":name.to_lower(),
+		"name":name,
+		"admin":false,
+		"tokens":[],
+		"created":int(clock.call()),
+		"salt":salt,
+		"pin":hash_pin(salt,random_hex(32)),
+		"8bitgo_subject_hash":subject_hash,
+	}
+	profiles().append(entry)
+	if not save_file():
+		profiles().erase(entry)
+		return {"ok":false,"reason":"无法写入账号文件。"}
+	return {"ok":true,"entry":entry,"created":true}
 
 ## Seconds until `id` may try a PIN again, 0 when it may now.
 func locked_for(id: String) -> int:
