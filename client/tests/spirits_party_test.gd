@@ -10,7 +10,7 @@ extends SceneTree
 ## Functional core for real: the hub, backends, GameSessions, the party battle
 ## with its seeded rng and the real runners (stepped by hand). Faked: the
 ## clocks and connections (plain ids).
-const ProfileHub = preload("res://server/profile_hub.gd")
+const ProfileHub = preload("res://tests/support/test_profile_hub.gd")
 const Backend = preload("res://server/backend.gd")
 const TroopArt = preload("res://server/troop_art.gd")
 const EAST := 5

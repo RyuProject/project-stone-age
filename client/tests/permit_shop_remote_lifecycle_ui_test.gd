@@ -1,6 +1,6 @@
 extends "res://tests/permit_shop_remote_ui_test.gd"
 # TMP UNRUN: public ProfileHub auth plus real scenes, no fabricated epoch.
-const Hub=preload("res://server/profile_hub.gd")
+const Hub=preload("res://tests/support/test_profile_hub.gd")
 var hub
 var account_a:=""
 var account_b:=""
@@ -9,7 +9,7 @@ func login(w,name:String)->bool:
  var answer:Array=[]
  w.link.login({"type":"login","name":name,"pin":"1234"},func(reply):answer.append(reply.duplicate(true)))
  if not await ready(func():return not answer.is_empty(),"Actual PIN login ACK"):return false
- if not check(answer[0].get("ok",false),"Production accounts accept actual credentials"):return false
+ if not check(answer[0].get("ok",false),"The isolated test Hub accepts its fixture credentials"):return false
  return await ready(func():return w.link.online and w.backend==null and not w.data.is_empty() and not w.area_transition_busy,"Authenticated remote scene ready")
 func account_fixture(name:String)->String:
  if not fresh(hub.accounts.path+".tmp","Account database temporary path"):return ""

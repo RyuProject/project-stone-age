@@ -8,7 +8,7 @@ extends SceneTree
 ## interpolation. Only the shell is faked: the clock, connections (plain ids,
 ## as in profile_hub_test) and frame time (step() with chosen deltas).
 const Presence = preload("res://server/presence.gd")
-const ProfileHub = preload("res://server/profile_hub.gd")
+const ProfileHub = preload("res://tests/support/test_profile_hub.gd")
 const PresenceModel = preload("res://network/presence_model.gd")
 var failures := 0
 var now := 10000

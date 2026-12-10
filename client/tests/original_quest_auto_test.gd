@@ -296,7 +296,7 @@ func devices() -> void:
 func profiles() -> void:
  var directory:="user://quest-auto-profiles"
  remove_tree(directory)
- var hub=preload("res://server/profile_hub.gd").new(directory.path_join("accounts.json"))
+ var hub=preload("res://tests/support/test_profile_hub.gd").new(directory.path_join("accounts.json"))
  hub.tick=false
  hub.share_dir=""
  root.add_child(hub)

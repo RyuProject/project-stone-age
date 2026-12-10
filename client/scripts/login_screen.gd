@@ -1,30 +1,16 @@
 extends CenterContainer
-## 登录: shown over the connection notice when the server hosts several
-## profiles (server/profile_hub.gd). Pick a character and type its PIN, or
-## create a new character (name and PIN; the first one on a server is its
-## admin). The link (network/ws_link.gd) does the talking; the game remembers
-## the login on this device (game_remote.gd) so the next visit skips this.
+## 多角色服务的唯一登录入口使用 8BitGo OAuth；本地单机游戏不会创建这个登录框。
 var world: Node
 var link
 var panel: PanelContainer
-var list: VBoxContainer
-var chosen_label: Label
-var pin: LineEdit
-var login_button: Button
-var error: Label
-var create_box: VBoxContainer
-var create_toggle: Button
-var new_name: LineEdit
-var new_pin: LineEdit
-var new_pin_again: LineEdit
-var create_button: Button
 var note: Label
+var error: Label
 var oauth_button: Button
 var oauth_provider: Dictionary = {}
+var oauth_ready := false
 var _web_auth_callback
-var chosen := ""
 var busy := false
-## The last reply that logged in, for the game (created: a new character).
+## 登录成功后交给 GameRemote 继续打开世界。
 var last_login: Dictionary = {}
 
 func configure(owner: Node, target_link) -> void:
@@ -34,8 +20,7 @@ func configure(owner: Node, target_link) -> void:
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# The link overlay is outside the UI root's theme; without the CJK font the
-	# web build (no system fonts) draws buttons and fields as missing glyphs.
+	# 覆盖引擎默认字体，避免没有系统字体的网页导出缺少中文字符。
 	theme = Theme.new()
 	theme.default_font = load("res://assets/fonts/NotoSansSC.ttf")
 	hide()
@@ -48,27 +33,12 @@ func _ready() -> void:
 	column.add_theme_constant_override("separation",8)
 	panel.add_child(column)
 	column.add_child(world.text("登录石器时代",20))
-	note = world.text("选择你的角色，输入 PIN。",14)
+	note = world.text("正在检查 8BitGo 登录配置…",14)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.custom_minimum_size.x = 360
 	column.add_child(note)
-	list = VBoxContainer.new()
-	list.name = "LoginProfiles"
-	column.add_child(list)
-	chosen_label = world.text("",14)
-	column.add_child(chosen_label)
-	var row := HBoxContainer.new()
-	column.add_child(row)
-	pin = _field("LoginPin","PIN（4 到 8 位数字）",true)
-	pin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	pin.text_submitted.connect(func(_text):submit_login())
-	row.add_child(pin)
-	login_button = world.button("登录",submit_login)
-	login_button.name = "LoginButton"
-	row.add_child(login_button)
-	oauth_button = world.button("使用 8BitGo 账号登录",submit_8bitgo)
+	oauth_button = world.button("8BitGo 邮箱验证码登录",submit_8bitgo)
 	oauth_button.name = "Login8BitGoButton"
-	oauth_button.hide()
 	column.add_child(oauth_button)
 	error = world.text("",14)
 	error.name = "LoginError"
@@ -76,112 +46,46 @@ func _ready() -> void:
 	error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	error.custom_minimum_size.x = 360
 	column.add_child(error)
-	column.add_child(HSeparator.new())
-	create_toggle = world.button("创建新角色",func():
-		create_box.visible = not create_box.visible
-		if create_box.visible:new_name.grab_focus())
-	create_toggle.name = "LoginCreateToggle"
-	column.add_child(create_toggle)
-	create_box = VBoxContainer.new()
-	create_box.name = "LoginCreate"
-	create_box.hide()
-	column.add_child(create_box)
-	new_name = _field("LoginNewName","角色名（最多 16 个字）",false)
-	new_name.max_length = 16
-	create_box.add_child(new_name)
-	new_pin = _field("LoginNewPin","PIN（4 到 8 位数字）",true)
-	create_box.add_child(new_pin)
-	new_pin_again = _field("LoginNewPinAgain","再输一次 PIN",true)
-	new_pin_again.text_submitted.connect(func(_text):submit_create())
-	create_box.add_child(new_pin_again)
-	create_button = world.button("创建并进入",submit_create)
-	create_button.name = "LoginCreateButton"
-	create_box.add_child(create_button)
 
-func _field(node_name: String, placeholder: String, secret: bool) -> LineEdit:
-	var field := LineEdit.new()
-	field.name = node_name
-	field.placeholder_text = placeholder
-	field.secret = secret
-	if secret:
-		field.max_length = 8
-		field.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
-	field.custom_minimum_size = Vector2(220,30)
-	return field
-
-## The server wants a login: {profiles: [{name, admin, online}], allow_create, reason?}.
+## 服务端 hello 携带可公开的 AppID 与回调；密钥始终只留在服务端。
 func open(info: Dictionary) -> void:
 	busy = false
 	var provider = info.get("login_provider",{})
 	oauth_provider = provider if provider is Dictionary else {}
-	oauth_button.visible = OS.has_feature("web") and not str(oauth_provider.get("client_id","" )).is_empty() and not str(oauth_provider.get("redirect_uri","" )).is_empty()
-	var profiles: Array = info.get("profiles",[])
-	for child in list.get_children():child.queue_free()
-	for entry in profiles:
-		var caption := str(entry.name)
-		if bool(entry.get("admin",false)):caption += "（管理员）"
-		if bool(entry.get("online",false)):caption += " · 在线"
-		var choice: Button = world.button(caption,choose.bind(str(entry.name)))
-		choice.name = "Profile_"+str(entry.name)
-		list.add_child(choice)
-	var can_create := bool(info.get("allow_create",true))
-	create_toggle.visible = can_create and not profiles.is_empty()
-	create_box.visible = can_create and profiles.is_empty()
-	if profiles.is_empty():
-		note.text = "这台服务器上还没有角色。创建第一个角色，它就是管理员（可用 GM 和开发者功能）。" if can_create else "这台服务器上还没有角色，请找管理员添加。"
+	var web_client := OS.has_feature("web")
+	var secure_game_socket := str(game_remote_url()).begins_with("wss://")
+	var provider_ready := not str(oauth_provider.get("client_id","")).is_empty() and not str(oauth_provider.get("redirect_uri","")).is_empty()
+	oauth_ready = web_client and secure_game_socket and provider_ready
+	oauth_button.disabled = not oauth_ready
+	if not web_client:
+		note.text = "8BitGo 邮箱验证码登录仅支持 HTTPS 网页版，请从 8BitGo 游戏页面打开。"
+	elif not secure_game_socket:
+		note.text = "当前游戏连接未使用 WSS 加密。出于安全考虑，已阻止登录；请联系管理员修复加密连接。"
+	elif not provider_ready:
+		note.text = "服务器缺少或未正确配置 8BitGo AppID / AppKey，请联系管理员。"
 	else:
-		note.text = "选择你的角色，输入 PIN。" + ("" if can_create else "新角色请找管理员添加。")
-	var remembered := str(link.login_name)
-	chosen = ""
-	for entry in profiles:
-		if str(entry.name).to_lower()==remembered.to_lower():chosen = str(entry.name)
-	if chosen.is_empty() and profiles.size()==1:chosen = str(profiles[0].name)
-	error.text = str(info.get("reason",""))
+		note.text = "点击后填写 8BitGo 账号邮箱、接收并输入验证码；首次登录确认授权后会自动创建并绑定游戏角色。"
+	error.text = str(info.get("reason",info.get("auth_error","")))
 	_refresh()
 	show()
-	if not chosen.is_empty():pin.grab_focus()
-
-func choose(name: String) -> void:
-	chosen = name
-	error.text = ""
-	_refresh()
-	pin.grab_focus()
+	if oauth_ready:oauth_button.grab_focus()
 
 func _refresh() -> void:
-	for child in list.get_children():
-		if child is Button:child.modulate = Color("f8d678") if child.name=="Profile_"+chosen else Color.WHITE
-	chosen_label.text = "角色：%s" % chosen if not chosen.is_empty() else "先点一个角色。"
-	login_button.disabled = busy or chosen.is_empty()
-	oauth_button.disabled = busy
-	create_button.disabled = busy
-
-func submit_login() -> void:
-	if busy:return
-	if chosen.is_empty():
-		error.text = "先点一个角色。"
-		return
-	_send({"type":"login","name":chosen,"pin":pin.text.strip_edges()})
-
-func submit_create() -> void:
-	if busy:return
-	if new_pin.text!=new_pin_again.text:
-		error.text = "两次输入的 PIN 不一样。"
-		return
-	_send({"type":"create_profile","name":new_name.text.strip_edges(),"pin":new_pin.text.strip_edges()})
+	oauth_button.disabled = busy or not oauth_ready
 
 func submit_8bitgo() -> void:
 	if busy:return
 	if not OS.has_feature("web"):
-		error.text = "8BitGo 账号登录仅在 HTTPS 网页版可用。"
+		error.text = "8BitGo 邮箱验证码登录仅支持 HTTPS 网页版。"
 		return
 	if not str(game_remote_url()).begins_with("wss://"):
-		error.text = "当前连接不是加密游戏连接，暂不能传送登录凭据。"
+		error.text = "当前游戏连接不是 WSS 加密连接，已阻止发送登录凭据。"
 		return
 	var expected_redirect := str(JavaScriptBridge.eval("window.location.origin + '/8bitgo-oauth-callback.html'",true))
 	var client_id := str(oauth_provider.get("client_id",""))
 	var redirect_uri := str(oauth_provider.get("redirect_uri",""))
 	if client_id.is_empty() or redirect_uri!=expected_redirect:
-		error.text = "8BitGo 登录回调配置不匹配，请联系管理员。"
+		error.text = "8BitGo 登录配置缺失或回调地址不匹配，请联系管理员。"
 		return
 	_web_auth_callback = JavaScriptBridge.create_callback(_on_8bitgo_login)
 	JavaScriptBridge.get_interface("window").stoneAge8BitGoLoginDone = _web_auth_callback
@@ -192,7 +96,7 @@ func submit_8bitgo() -> void:
 				const sdk = window.EightBitGoGameSDK;
 				if (!sdk || typeof sdk.createLoginClient !== 'function') throw new Error('8BitGo 登录 SDK 尚未加载');
 				const result = await sdk.createLoginClient(%s).login();
-				window.stoneAge8BitGoLoginDone(JSON.stringify({ok:true,token:result.accessToken}));
+				window.stoneAge8BitGoLoginDone(JSON.stringify({ok:true,code:result.code,verifier:result.codeVerifier}));
 			} catch (error) {
 				window.stoneAge8BitGoLoginDone(JSON.stringify({ok:false,error:String(error && error.message || error)}));
 			}
@@ -221,30 +125,21 @@ func _on_8bitgo_login(arguments: Array) -> void:
 		error.text = str(result.get("error","8BitGo 登录失败。")) if result is Dictionary else "8BitGo 登录没有返回有效结果。"
 		_refresh()
 		return
-	var token := str(result.get("token",""))
-	if token.is_empty():
+	var code := str(result.get("code",""))
+	var verifier := str(result.get("verifier",""))
+	if code.is_empty() or verifier.is_empty():
 		busy = false
-		error.text = "8BitGo 登录令牌为空，请重试。"
+		error.text = "8BitGo 登录授权不完整，请重试。"
 		_refresh()
 		return
-	link.login({"type":"login_8bitgo","token":token},_on_reply)
-
-func _send(command: Dictionary) -> void:
-	busy = true
-	error.text = "正在登录…"
-	_refresh()
-	link.login(command,_on_reply)
+	link.login({"type":"login_8bitgo","code":code,"code_verifier":verifier},_on_reply)
 
 func _on_reply(reply: Dictionary) -> void:
 	busy = false
 	if bool(reply.get("ok",false)) and reply.has("snapshot"):
 		last_login = reply
-		pin.text = ""
-		new_pin.text = ""
-		new_pin_again.text = ""
 		error.text = ""
 		hide()
 		return
 	error.text = "未连接服务器，请稍候重试。" if str(reply.get("reason",""))=="offline" else str(reply.get("reason","登录失败。"))
-	pin.text = ""
 	_refresh()

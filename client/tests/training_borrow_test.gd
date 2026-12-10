@@ -50,7 +50,7 @@ func dispose(b) -> void:
 func lan_borrow(seed_value: int, accepted: bool) -> void:
 	var folder:="user://borrow-lan-%d-%d"%[OS.get_process_id(),seed_value]
 	DirAccess.make_dir_recursive_absolute(folder)
-	var hub=preload("res://server/profile_hub.gd").new(folder.path_join("accounts.json"))
+	var hub=preload("res://tests/support/test_profile_hub.gd").new(folder.path_join("accounts.json"))
 	hub.tick=false;hub.backups=false;hub.share_dir="";root.add_child(hub);hub.start()
 	for i in range(2):
 		hub.handle(i+1,{"type":"create_profile","name":["Alice","Bob"][i],"pin":["1111","2222"][i]})

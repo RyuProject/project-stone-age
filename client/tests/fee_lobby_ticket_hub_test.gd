@@ -14,7 +14,7 @@ class Accounts extends "res://server/accounts.gd":
   var token:String=super.issue_token(id)
   issued.append({"id":id,"token":token})
   return token
-class Hub extends "res://server/profile_hub.gd":
+class Hub extends "res://tests/support/test_profile_hub.gd":
  var load_counter:Dictionary={"count":0}
  func _new_profile_backend()->Backend:
   var b=preload("res://tests/support/fee_lobby_ticket_backend.gd").new()

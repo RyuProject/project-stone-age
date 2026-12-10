@@ -1,6 +1,6 @@
 extends SceneTree
 ## 真实 WebSocket 客户端：释放、换图、断线之后仍可安全绘制和点击。
-const ProfileHub = preload("res://server/profile_hub.gd")
+const ProfileHub = preload("res://tests/support/test_profile_hub.gd")
 const WsServer = preload("res://server/ws_server.gd")
 const Wait = preload("res://tests/support/wait.gd")
 const Cleanup = preload("res://tests/lan_presence_test.gd")
@@ -41,9 +41,7 @@ func run() -> void:
 	game.profile_persistence = false
 	root.add_child(game)
 	check(await Wait.until(self,func():return is_instance_valid(game.login_screen) and game.login_screen.visible),"客户端出现登录界面")
-	game.login_screen.find_child("Profile_Bob",true,false).pressed.emit()
-	game.login_screen.pin.text = "2222"
-	game.login_screen.login_button.pressed.emit()
+	game.link.login({"type":"login","name":"Bob","pin":"2222"})
 	check(await Wait.until(self,func():return not game.data.is_empty() and game.link.online),"Bob 通过真实连接登录")
 	await Wait.settle(self,game)
 	var players = game.remote_players

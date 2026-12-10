@@ -16,7 +16,7 @@ const Clock=preload("res://scripts/clock.gd")
 ## the real 自动练级 runner (stepped by hand). Only the shell is faked: the
 ## clocks (presence and the turn timer), connections as plain ids; the client
 ## part uses a real localhost WebSocket.
-const ProfileHub = preload("res://server/profile_hub.gd")
+const ProfileHub = preload("res://tests/support/test_profile_hub.gd")
 const WsServer = preload("res://server/ws_server.gd")
 const Wait = preload("res://tests/support/wait.gd")
 const EAST := 5
@@ -445,9 +445,7 @@ func client() -> void:
 	game.profile_persistence = false
 	root.add_child(game)
 	check(await Wait.until(self,func():return is_instance_valid(game.login_screen) and game.login_screen.visible),"Bob's game opens on the 登录 screen")
-	game.login_screen.find_child("Profile_Bob",true,false).pressed.emit()
-	game.login_screen.pin.text = "2222"
-	game.login_screen.login_button.pressed.emit()
+	game.link.login({"type":"login","name":"Bob","pin":"2222"})
 	check(await Wait.until(self,func():return not game.data.is_empty() and game.link.online),"Bob is in the world")
 	await Wait.settle(self,game)
 	var map_id := int(game.data.map_id)

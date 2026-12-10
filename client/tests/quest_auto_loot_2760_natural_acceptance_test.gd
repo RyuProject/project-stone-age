@@ -24,7 +24,7 @@ const MAX_MAP_CELLS:=1000000
 const MAX_ASTAR_CELL_VISITS:=12000000
 const MAX_ROUTE_REPORTS:=4096
 const NaturalBackend=preload("res://tests/support/quest_loot_natural_acceptance_backend.gd")
-const HubType=preload("res://server/profile_hub.gd")
+const HubType=preload("res://tests/support/test_profile_hub.gd")
 const SaveLockType=preload("res://server/save_lock.gd")
 const Settings=preload("res://server/quest_auto_settings_rules.gd")
 const ACCEPTANCE_ROOT:="user://loot-natural-30m-acceptance"
@@ -679,23 +679,19 @@ func authenticated_setup()->bool:
  Game.server_url_override="ws://127.0.0.1:%d"%server.port
  world=load("res://scenes/main.tscn").instantiate();Game.server_url_override=""
  world.profile_persistence=false;world.viewer_prefs_path=ACCEPTANCE_ROOT+"/viewer.cfg";root.add_child(world)
- if not await pilot_wait(func():return world.link.awaiting_login and is_instance_valid(world.login_screen) and world.login_screen.visible,"Actual PIN LoginScreen"):return false
- # This is the shipped screen's selection/submit path, not a direct Hub login.
- var choice=world.login_screen.find_child("Profile_NaturalPilot",true,false)
- check(choice is Button and not choice.disabled,"Real profile button exists")
- if failures:return false
- choice.pressed.emit()
- world.login_screen.pin.text="3141"
- check(not world.login_screen.login_button.disabled,"Real PIN submit enabled")
- if failures:return false
- world.login_screen.login_button.pressed.emit()
+	if not await pilot_wait(func():return world.link.awaiting_login and is_instance_valid(world.login_screen) and world.login_screen.visible,"OAuth-only LoginScreen is shown"):return false
+	# The legacy PIN route is enabled only on this isolated test Hub; production UI never exposes it.
+	var login_reply:Array=[]
+	world.link.login({"type":"login","name":"NaturalPilot","pin":"3141"},func(reply):login_reply.append(reply.duplicate(true)))
  if not await pilot_wait(func():return world.link.online and not world.data.is_empty() and not world.area_transition_busy and host.session._profile.get("default_companions_claimed",false),"Authenticated snapshot and original default three companions"):return false
+	check(login_reply.size()==1 and login_reply[0].get("ok",false),"isolated test Hub authenticates the server fixture without a PIN screen")
+	if failures:return false
  var peers:Array=hub.connections_of(profile_id)
  check(peers.size()==1 and peers[0] is int,"One actual accepted peer maps to the authenticated profile")
  if failures:return false
  accepted_peer_id=int(peers[0]);accepted_binding=host._fee_bindings.get(accepted_peer_id)
  host.expected_client_id=world._client_id
- check(auth_owner_current() and world.backend==null and not world.link.is_local() and not world.link.login_token.is_empty() and world.link.account.get("name")=="NaturalPilot" and world.state.quest_loot_enabled(),"Real PIN/token/Hub/backend/binding chain and strict capability projection")
+	check(auth_owner_current() and world.backend==null and not world.link.is_local() and not world.link.login_token.is_empty() and world.link.account.get("name")=="NaturalPilot" and world.state.quest_loot_enabled(),"Remote test-fixture token/Hub/backend/binding chain and strict capability projection")
  if failures:return false
  if not await checkpoint_world("Post-login original default companion checkpoint"):return false
  if not checked_pilot_disk(host,"authenticated-default-companions"):return false

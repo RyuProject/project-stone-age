@@ -3,7 +3,7 @@ func run() -> void:
 	if not detached_defeat():return
 	var directory:="user://quest-reconnect-profiles"
 	remove_tree(directory)
-	var hub=preload("res://server/profile_hub.gd").new(directory.path_join("accounts.json"))
+	var hub=preload("res://tests/support/test_profile_hub.gd").new(directory.path_join("accounts.json"))
 	hub.tick=false;hub.share_dir="";root.add_child(hub)
 	if not check(hub.start(),"Isolated reconnect profiles start"):return
 	var server=preload("res://server/ws_server.gd").new(hub,0,"127.0.0.1");root.add_child(server)

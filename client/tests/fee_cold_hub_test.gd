@@ -1,8 +1,8 @@
 extends "res://tests/support/fee_cold_harness.gd"
 ## UNRUN actual Accounts/ProfileHub open/login/logout/failed-target path.
-const ProfileHub = preload("res://server/profile_hub.gd")
+const ProfileHub = preload("res://tests/support/test_profile_hub.gd")
 const SaveLock = preload("res://server/save_lock.gd")
-class TestHub extends "res://server/profile_hub.gd":
+class TestHub extends "res://tests/support/test_profile_hub.gd":
 	var gate := true
 	var fail_baseline := false
 	var loads := 0

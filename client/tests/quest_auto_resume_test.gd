@@ -91,8 +91,9 @@ func run() -> void:
 func hub_restart() -> void:
  var directory="user://quest-auto-resume-hub"
  remove_tree(directory)
- var Hub=preload("res://server/profile_hub.gd")
- var hub=Hub.new(directory.path_join("accounts.json"))
+ var Hub=preload("res://tests/support/test_profile_hub.gd")
+const TestAuthProfileHub = preload("res://tests/support/test_profile_hub.gd")
+ var hub=TestAuthProfileHub.new(directory.path_join("accounts.json"))
  hub.tick=false;hub.share_dir="";hub.backups=false
  root.add_child(hub)
  check(hub.start(),"Real hub starts")
@@ -108,7 +109,7 @@ func hub_restart() -> void:
   b.keep_resume_file()
  hub.shut_down();hub.free()
  # Event availability is server configuration; use its existing on-disk config.
- hub=Hub.new(directory.path_join("accounts.json"))
+ hub=TestAuthProfileHub.new(directory.path_join("accounts.json"))
  hub.tick=false;hub.share_dir="";hub.backups=false
  root.add_child(hub)
  check(hub.start(),"Hub opens profiles with checkpoints without login")

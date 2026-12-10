@@ -21,7 +21,7 @@ class CallbackAccounts extends "res://server/accounts.gd":
 		super.revoke_token(id,token)
 		if callback.is_valid():
 			var call:Callable=callback;callback=Callable();call.call()
-class Hub extends "res://server/profile_hub.gd":
+class Hub extends "res://tests/support/test_profile_hub.gd":
 	var gate:=true
 	var factories:=0
 	var actual_loads:=0

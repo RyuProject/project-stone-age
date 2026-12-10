@@ -6,12 +6,12 @@ Several people play their own characters on one Mac. There are two ways to run i
 | --- | --- | --- |
 | Start | `scripts/relaunch.sh --accounts=user://lan/accounts.json` | `scripts/profiles.sh start` |
 | Address | one (`:8780`, backend `:8781`) for everyone | one backend port per profile, via `/lobby` |
-| Login | name + PIN, remembered per device | none: whoever reaches the port plays |
+| Login | 8BitGo email code, remembered per device | none: whoever reaches the port plays |
 | GM / developer tools | admins only | everyone |
-| New characters | from the client | edit `profiles.json` and restart |
+| New characters | first 8BitGo login creates an ordinary profile | edit `profiles.json` and restart |
 | CPU | one process: automation shares the main thread (budget divided) | a process per profile, separate cores |
 
-**Use phase 1** by default: one address, logins, admin-only GM tools, players see each other and chat (phase 2), they can 组队 and walk together (phase 3), fight as one party (phase 4a), and the leader can run 自动练级 for the party (phase 4c). Use phase 0 when several profiles run heavy GDScript automation at once (compact 自动练级, hunts without 本机极速模式) and one core is the bottleneck.
+**Use phase 1** by default: one HTTPS/WSS address, 8BitGo email-code login, admin-only GM tools, players see each other and chat (phase 2), they can 组队 and walk together (phase 3), fight as one party (phase 4a), and the leader can run 自动练级 for the party (phase 4c). Use phase 0 only for local/private single-player workflows when several profiles run heavy GDScript automation at once (compact 自动练级, hunts without 本机极速模式) and one core is the bottleneck. Never expose a phase 0 server to the internet.
 
 The single-player setup is unchanged: without `--accounts`, `scripts/relaunch.sh` and `scripts/serve.sh` serve `single-player.json` with no login, exactly as before.
 
@@ -21,27 +21,27 @@ The single-player setup is unchanged: without `--accounts`, `scripts/relaunch.sh
 
 ### Set up
 
+Phase 1 web clients require a valid `STONEAGE_8BITGO_CLIENT_ID` and `STONEAGE_8BITGO_APP_KEY` on the game server, the registered HTTPS callback `https://stoneage.8bitgo.com/8bitgo-oauth-callback.html`, and a public WSS endpoint. Missing credentials, a non-WSS game connection, or a native client fails closed; there is no PIN fallback. See [8BitGo account login](8bitgo-account-login.md) for the app setup.
+
 ```sh
-# Optional: keep the existing single-player character as the owner (admin).
-scripts/accounts.sh add Nicholas --save=user://single-player.json --admin
-# Optional: add friends now, or let them create characters from the client.
-scripts/accounts.sh add Alice
+# Set admin on an already OAuth-created profile after its first login.
+scripts/accounts.sh admin 8BG-a1b2c3d4e5f6 on
 scripts/stop-server.sh                     # stop a running single-player server first
 scripts/relaunch.sh --accounts=user://lan/accounts.json
 ```
 
-- The accounts file defaults to `user://lan/accounts.json` (`scripts/accounts.sh --accounts=<file>` for another). New characters' saves go next to it: `user://lan/<id>.json`, where the id is the name when it is plain ASCII, else `p1`, `p2` and so on.
-- `scripts/accounts.sh` asks for the PIN (4 to 8 digits) without echoing it. Other commands: `list`, `pin <name>` (a new PIN; every remembered device logs in again), `admin <name> on|off`, `create on|off` (may clients create characters; default on), `remove <name>` (the save stays). A running server picks up changes at the next login.
-- The file keeps a random salt and the SHA-256 of `salt:PIN` per character, never the PIN, plus the hashes of up to 8 remembered device tokens.
-- With no accounts file the server starts anyway; the first character created from a client is the admin.
+- The accounts file defaults to `user://lan/accounts.json` (`scripts/accounts.sh --accounts=<file>` for another). New OAuth profiles get a stable `8BG-<hash>` name and their own save next to the account file.
+- `scripts/accounts.sh` still manages operator data such as `list`, `admin <name> on|off`, and `remove <name>` (the save stays). A running server picks up changes at the next login. Its legacy PIN commands do not enable online PIN login.
+- The file keeps a hash of the verified 8BitGo subject and hashes of server-issued device tokens. AppKey and OAuth access tokens are never stored in the account file.
+- If the accounts file is missing, the server starts with no profiles. The first 8BitGo login creates an ordinary profile; it does not become an admin.
 - Stop with `scripts/stop-server.sh` as usual. Every open character records its run, saves, writes its restart-resume file and releases its lock.
 
 ### What a player sees
 
-1. The page (or `--server=` desktop client) connects and shows 登录石器时代 with the characters on this server (管理员 marks admins, 在线 those with a device connected).
-2. They click their character, type the PIN and press 登录 (or Enter). A wrong PIN shows 「PIN 不对，还可以再试 N 次。」; after 5 wrong PINs in a row the character is locked for 5 minutes.
-3. Or 创建新角色: a name (up to 16 characters, Chinese is fine), the PIN twice, 创建并进入. The new character enters Samgir village, gets the three default companions and first chooses its look (新角色 · 选择外观).
-4. The device remembers the login (`viewer.cfg`, per server address), so reloading, reconnecting after a drop and the next visit skip this screen. 设置 → 角色 → 切换角色（名字） forgets it and returns to the picker; the character's automation keeps running on the server.
+1. The secure web page connects and shows 登录石器时代 with an「8BitGo 邮箱验证码登录」button. It does not request a profile name or PIN and does not reveal the server's profile list.
+2. The player enters an 8BitGo email address, receives and enters the verification code, then approves the `profile` permission. The first successful login creates an ordinary game profile and enters Samgir village with the three default companions; it then chooses its look (新角色 · 选择外观).
+3. The device remembers the server-issued login (`viewer.cfg`, per server address), so reloads and reconnects return to the same 8BitGo-linked profile. 设置 → 角色 → 切换角色 signs out and returns to the 8BitGo login button; the character's automation keeps running on the server.
+4. Old unbound PIN profiles and their remembered tokens cannot log in. An operator may promote an already OAuth-linked profile with `scripts/accounts.sh admin <name> on`; first OAuth login never inherits the old admin profile.
 
 ### Rules
 
@@ -264,7 +264,7 @@ The game itself is still at `/`. Without `?server=` it connects to port 8781.
 ## Limits
 
 - Phase 0 has no login: anyone who can reach a profile's port plays that character, including GM commands.
-- Phase 1 logins are for friends on a LAN or tailnet: a 4 to 8 digit PIN, no email or recovery (an admin sets a new PIN with `scripts/accounts.sh pin`). Do not forward the port to the internet; movement and rewards are client-trusted.
+- Phase 1 uses 8BitGo email-code authentication over HTTPS/WSS. Do not expose the raw WebSocket port without TLS or turn on a PIN fallback. Old `login`, `create_profile` and profile-list commands are rejected; movement and rewards remain client-trusted.
 - Players see each other, chat and 组队 on phase 1 servers only (not phase 0). Party battles (phase 4a) and the leader's 自动练级 (phase 4c) are built; capture, pet switching and 踢出 in a party battle (phase 4b) are not.
 - Do not point the desktop game at a save a server is using. The desktop game does not check the lock.
 - There is no per-character CPU view yet: 开发者性能面板 shows backend ticks only for the desktop game's own backend.

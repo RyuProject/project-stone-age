@@ -8,10 +8,10 @@ extends RefCounted
 ## missed heartbeats, so the client always learns it is offline.
 ##
 ## A server hosting several profiles (server/profile_hub.gd) answers hello
-## with login_required instead of a snapshot: login_needed carries its
-## profile list, and login() sends the name and PIN (or creates a character).
-## The login's token is kept and sent with every later hello, so a reconnect
-## logs in again by itself.
+## with login_required instead of a snapshot: login_needed carries the public
+## provider configuration and any authentication error. The web login screen
+## uses 8BitGo OAuth; the resulting server-issued token is sent with later
+## hellos so a reconnect returns to the same linked profile.
 signal message(event: Dictionary)
 signal connected
 signal disconnected
@@ -208,10 +208,10 @@ func _send_hello() -> void:
 	if not login_token.is_empty():hello.login = {"name":login_name,"token":login_token}
 	_send(Codec.encode(hello))
 
-## Logs into a multi-profile server while it waits for a login:
-## {"type":"login", name, pin} or {"type":"create_profile", name, pin}. On
-## success the link goes online as after a hello, and keeps the token for
-## reconnects. `done` gets the reply either way.
+## Submits a login command while the multi-profile server waits for identity
+## verification. Production sends `login_8bitgo`; old PIN commands exist only
+## in isolated test fixtures. On success the link goes online as after a hello
+## and keeps the server-issued token for reconnects.
 func login(command: Dictionary, done: Callable = Callable()) -> void:
 	if not _open_peer() or not awaiting_login:
 		if done.is_valid():done.call({"ok":false,"reason":"offline","type":"rejected"})

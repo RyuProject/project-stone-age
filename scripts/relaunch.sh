@@ -8,8 +8,8 @@
 #   5. forward https://<this Mac>.<tailnet>.ts.net:8780 and :8781 to it
 # Stays in the foreground: Ctrl-C stops the server and removes the forwards.
 # Any other arguments go to serve.sh. With neither --save= nor --accounts=
-# it hosts the LAN profiles (--accounts=user://lan/accounts.json, PIN logins,
-# see docs/development/lan-profiles.md); --single serves the single-player
+# it hosts the LAN profiles (--accounts=user://lan/accounts.json; online login
+# requires configured 8BitGo OAuth credentials, see docs/development/lan-profiles.md); --single serves the single-player
 # save as before.
 set -eu
 cd "$(dirname "$0")/.."

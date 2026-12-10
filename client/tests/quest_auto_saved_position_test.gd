@@ -1,6 +1,6 @@
 extends SceneTree
 const Backend=preload("res://server/backend.gd")
-const Hub=preload("res://server/profile_hub.gd")
+const Hub=preload("res://tests/support/test_profile_hub.gd")
 const Rules=preload("res://server/original_quests.gd")
 const Checkpoint=preload("res://server/adult_battle_checkpoint.gd")
 var failures:=0

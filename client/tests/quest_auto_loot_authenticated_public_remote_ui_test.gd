@@ -2,7 +2,7 @@ extends "res://tests/quest_auto_loot_public_remote_ui_test.gd"
 ## UNRUN authenticated extension of the accepted 392b remote UI oracle.
 ## Requires only the reviewed ProfileHub factory seam in profile-hub-factory.patch.
 ## Production immutable capability is shared by projection/admission; no test getter override.
-const HubScript = preload("res://server/profile_hub.gd")
+const HubScript = preload("res://tests/support/test_profile_hub.gd")
 const PublicRemoteTest = preload("res://tests/quest_auto_loot_public_remote_ui_test.gd")
 const BackendScript = preload("res://server/backend.gd")
 const SaveLockType = preload("res://server/save_lock.gd")
@@ -1233,24 +1233,21 @@ func _alice_bob_profile_event_diagnostic(baseline: Dictionary, backend_profile_b
 	var backend_profile_ring: Array=alice_backend.profile_event_ring.duplicate(true) if is_instance_valid(alice_backend) else []
 	return {"streams":streams,"gm_reply":{"type":gm_reply.get("type",null) if gm_reply.get("type",null) is String else null,"ok":gm_reply.get("ok",null) if gm_reply.get("ok",null) is bool else null,"seq":gm_reply.get("seq",null) if gm_reply.get("seq",null) is int else null},"alice_backend_profile_event_baseline":backend_profile_baseline,"alice_backend_profile_event_current":backend_profile_current,"alice_backend_profile_event_delta":backend_profile_current-backend_profile_baseline if backend_profile_current>=0 else null,"alice_backend_profile_event_ring":backend_profile_ring,"alice_backend_rev":alice_backend.rev if is_instance_valid(alice_backend) else null,"bob_backend_rev":bob_backend.rev if is_instance_valid(bob_backend) else null}
 
-func login_with_real_screen(world: Variant, name: String, pin: String) -> bool:
-	if not await auth_wait(func():return is_instance_valid(world.login_screen) and world.login_screen.visible and world.link.awaiting_login,"%s reaches the actual PIN LoginScreen"%name):return false
-	var screen: Variant = world.login_screen
-	var choice: Variant = screen.find_child("Profile_"+name,true,false)
-	if not check(choice is Button and choice.is_visible_in_tree() and not choice.disabled,"Actual login list contains the selected profile button for %s"%name):return false
-	if not await auth_click(choice):return false
-	screen.pin.text = pin # The real PIN field is filled before its actual Login button is clicked.
-	if not check(screen.login_button is Button and not screen.login_button.disabled,"Actual LoginScreen enables the selected profile's PIN submission"):return false
-	if not await auth_click(screen.login_button):return false # LoginScreen -> WsLink.login -> Hub PIN verifier.
-	if not await auth_wait(func():return world.link.online and not world.data.is_empty() and not world.area_transition_busy,"Real PIN login completes and the backend-null scene receives its snapshot for %s"%name):return false
-	if not check(world.backend==null and not world.link.is_local() and world.link.account.get("name",null)==name and not world.link.login_token.is_empty(),"%s is authenticated over the actual remote scene/link with a device token and no client Backend"%name):return false
+func login_with_test_fixture(world: Variant, name: String, pin: String) -> bool:
+	if not await auth_wait(func():return is_instance_valid(world.login_screen) and world.login_screen.visible and world.link.awaiting_login,"%s reaches the OAuth-only LoginScreen"%name):return false
+	if not check(world.login_screen.find_child("Login8BitGoButton",true,false) is Button and world.login_screen.find_child("LoginPin",true,false)==null,"Production screen has 8BitGo login and no PIN for %s"%name):return false
+	var answer:Array=[]
+	# Gameplay integration fixtures use their isolated TestAuthProfileHub; no production PIN UI or RPC is enabled.
+	world.link.login({"type":"login","name":name,"pin":pin},func(reply):answer.append(reply.duplicate(true)))
+	if not await auth_wait(func():return answer.size()==1 and world.link.online and not world.data.is_empty() and not world.area_transition_busy,"Isolated test Hub completes login for %s"%name):return false
+	if not check(answer[0].get("ok",false) and world.backend==null and not world.link.is_local() and world.link.account.get("name",null)==name and not world.link.login_token.is_empty(),"%s is authenticated over the remote test scene with a device token and no client Backend"%name):return false
 	var projected_capability: Variant=world.state.capabilities.get("quest_loot_enabled",null)
 	return check(projected_capability is bool and projected_capability and world.state.quest_loot_enabled(),"Same immutable test Backend getter projects a strict true capability to %s"%name)
 
 func login_and_map_peer(world: Variant, name: String, pin: String, profile_id: String) -> Dictionary:
 	var before: Array = hub.connections_of(profile_id).duplicate()
-	if not await login_with_real_screen(world,name,pin):return {}
-	return await wait_for_profile_peer(profile_id,before,world,hub.backends.get(profile_id,null),"Hub has one new actual server-side connection after %s PIN login"%name)
+	if not await login_with_test_fixture(world,name,pin):return {}
+	return await wait_for_profile_peer(profile_id,before,world,hub.backends.get(profile_id,null),"Hub has one new actual server-side connection after %s test-fixture login"%name)
 
 func auth_scene(port: int, tag: String, primary: bool) -> Variant:
 	# Mirror the shipped GameScene remote construction path; set the URL before
@@ -1848,7 +1845,7 @@ func authenticated_reconnect_then_logout(run_identity: Dictionary, budget_identi
 	world_a=replacement
 	link_a=replacement.link
 	var bob_connections_before: Array=hub.connections_of(account_b).duplicate()
-	if not await login_with_real_screen(replacement,"AuthBob","2222"):return false
+	if not await login_with_test_fixture(replacement,"AuthBob","2222"):return false
 	var replacement_mapping: Dictionary=await wait_for_profile_peer(account_b,bob_connections_before,replacement,bob_backend,"Replacement A1 scene logs into Bob with the real PIN UI and a newly injected server peer")
 	if failures>0:return false
 	var replacement_peer_value: Variant=replacement_mapping.get("peer_id",null)

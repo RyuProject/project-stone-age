@@ -2,7 +2,7 @@ extends SceneTree
 const Backend=preload("res://server/backend.gd")
 const Session=preload("res://server/game_session.gd")
 const Quests=preload("res://server/original_quests.gd")
-const Hub=preload("res://server/profile_hub.gd")
+const Hub=preload("res://tests/support/test_profile_hub.gd")
 const HAHN="jaruga/event/20501ev1"
 const WATER="jaruga/event/20501ev2"
 const BARL="jaruga/event/20501ev3"

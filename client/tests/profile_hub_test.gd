@@ -12,6 +12,7 @@ extends SceneTree
 ## remote_login_test covers the WebSocket and the client's login screen).
 const Accounts = preload("res://server/accounts.gd")
 const ProfileHub = preload("res://server/profile_hub.gd")
+const TestAuthProfileHub = preload("res://tests/support/test_profile_hub.gd")
 const LoginScreen = preload("res://scripts/login_screen.gd")
 const SaveBackups = preload("res://server/save_backups.gd")
 const SaveLock = preload("res://server/save_lock.gd")
@@ -31,6 +32,46 @@ func check(ok: bool, note: String) -> void:
 func clock() -> float:
 	return now
 
+## 生产 Hub 只接受 OAuth 身份和它签发的设备令牌；旧协议须明确失败关闭。
+func strict_auth() -> void:
+	var path := dir.path_join("strict-auth").path_join("accounts.json")
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var hub = ProfileHub.new(path,clock)
+	hub.tick = false
+	hub.backups = false
+	root.add_child(hub)
+	check(hub.start(),"strict production Hub starts")
+	var previous_client_id := OS.get_environment("STONEAGE_8BITGO_CLIENT_ID")
+	var previous_app_key := OS.get_environment("STONEAGE_8BITGO_APP_KEY")
+	var previous_redirect := OS.get_environment("STONEAGE_8BITGO_REDIRECT_URI")
+	OS.set_environment("STONEAGE_8BITGO_CLIENT_ID","")
+	OS.set_environment("STONEAGE_8BITGO_APP_KEY","")
+	OS.set_environment("STONEAGE_8BITGO_REDIRECT_URI","")
+	var old_admin: Dictionary = hub.accounts.create("LegacyAdmin","1234",false)
+	var old_admin_token: String = hub.accounts.issue_token(str(old_admin.entry.id))
+	var hello: Dictionary = hub.handle(1,{"type":"hello","protocol":1})
+	check(hello.login_required and not hello.has("profiles") and not hello.has("allow_create") and str(hello.auth_error).contains("AppID"),"missing OAuth configuration is explicit and exposes no profile list or PIN/create fallback")
+	var pin_login: Dictionary = hub.handle(1,{"type":"login","name":"Legacy","pin":"1234"})
+	var manual_create: Dictionary = hub.handle(1,{"type":"create_profile","name":"Legacy","pin":"1234"})
+	var profile_list: Dictionary = hub.handle(1,{"type":"profiles"})
+	check(not pin_login.ok and str(pin_login.reason).contains("仅支持 8BitGo") and not manual_create.ok and not profile_list.ok,"production Hub rejects PIN login, manual profile creation and profile enumeration")
+	check(hub.accounts.profiles().size()==1 and hub.profile_of(1).is_empty(),"rejected legacy protocol commands do not create or enter a profile")
+	var old_device: Dictionary = hub.handle(2,{"type":"hello","protocol":1,"login":{"name":"LegacyAdmin","token":old_admin_token}})
+	check(old_device.login_required and not old_device.has("profiles") and str(old_device.reason).contains("PIN 设备登录已停用") and not hub.accounts.verify_token("LegacyAdmin",old_admin_token).ok,"an unbound legacy admin's old PIN device token is revoked instead of authenticating or revealing profiles")
+	OS.set_environment("STONEAGE_8BITGO_CLIENT_ID","app_stoneage_test")
+	var id_only: Dictionary = hub.handle(3,{"type":"hello","protocol":1})
+	check(not id_only.has("login_provider") and str(id_only.auth_error).contains("AppID"),"AppID without its confidential AppKey fails closed")
+	OS.set_environment("STONEAGE_8BITGO_APP_KEY","synthetic-test-key-never-used-for-network")
+	var oauth_hello: Dictionary = hub.handle(4,{"type":"hello","protocol":1})
+	check(oauth_hello.get("login_provider",{}).get("client_id","")=="app_stoneage_test" and not str(oauth_hello.login_provider).contains("synthetic-test-key") and not oauth_hello.has("profiles"),"configured OAuth advertises only the public client id and no profile list")
+	var bad_oauth: Dictionary = await hub.login_8bitgo(5,{"type":"login_8bitgo","code":"short","code_verifier":"short"},WebSocketPeer.new())
+	check(not bad_oauth.ok and str(bad_oauth.reason).contains("授权码无效") and hub.profile_of(5).is_empty(),"OAuth rejects malformed authorization codes before external exchange")
+	OS.set_environment("STONEAGE_8BITGO_CLIENT_ID",previous_client_id)
+	OS.set_environment("STONEAGE_8BITGO_APP_KEY",previous_app_key)
+	OS.set_environment("STONEAGE_8BITGO_REDIRECT_URI",previous_redirect)
+	hub.queue_free()
+	await process_frame
+
 static func remove_tree(folder: String) -> void:
 	if not DirAccess.dir_exists_absolute(folder):return
 	for sub in DirAccess.get_directories_at(folder):remove_tree(folder.path_join(sub))
@@ -38,12 +79,13 @@ static func remove_tree(folder: String) -> void:
 	DirAccess.remove_absolute(folder)
 
 func run() -> void:
-	check(LoginScreen != null,"the login screen and 8BitGo button script loads")
+	check(LoginScreen != null,"the OAuth-only login screen script loads")
 	dir = "user://profile-hub-test-%d" % OS.get_process_id()
 	remove_tree(dir)
 	DirAccess.make_dir_recursive_absolute(dir)
 	accounts()
 	backups()
+	await strict_auth()
 	await routing()
 	remove_tree(dir)
 	print("PROFILE HUB: %d failures" % failures)
@@ -154,7 +196,7 @@ class Wire extends RefCounted:
 		messages.clear()
 
 func new_hub(path: String):
-	var hub = ProfileHub.new(path,clock)
+	var hub = TestAuthProfileHub.new(path,clock)
 	hub.tick = false
 	hub.share_dir = dir.path_join("share")
 	root.add_child(hub)
@@ -167,15 +209,23 @@ func routing() -> void:
 	check(hub.start() and hub.backends.is_empty(),"a hub starts with no profile open")
 	var wire := Wire.new()
 	hub.outgoing.connect(wire.take)
-	var hello: Dictionary = hub.handle(1,{"type":"hello","protocol":1,"seq":1})
-	check(hello.ok and hello.login_required and hello.profiles.is_empty() and hello.allow_create and not hello.has("snapshot"),"hello asks a new device to log in or create a character")
-	check(not hello.has("login_provider"),"8BitGo login is hidden until the server has an AppID")
-	OS.set_environment("STONEAGE_8BITGO_CLIENT_ID","app_stoneage_test")
-	var oauth_hello: Dictionary = hub.handle(9,{"type":"hello","protocol":1})
-	check(oauth_hello.get("login_provider",{}).get("client_id","")=="app_stoneage_test" and oauth_hello.login_provider.redirect_uri=="https://stoneage.8bitgo.com/8bitgo-oauth-callback.html","configured hello advertises only the public AppID and fixed HTTPS callback")
-	var bad_oauth: Dictionary = await hub.login_8bitgo(10,{"type":"login_8bitgo","token":"short"},WebSocketPeer.new())
-	check(not bad_oauth.ok and str(bad_oauth.reason).contains("令牌无效") and hub.profile_of(10).is_empty(),"short OAuth tokens are rejected before external verification")
+	var previous_client_id := OS.get_environment("STONEAGE_8BITGO_CLIENT_ID")
+	var previous_app_key := OS.get_environment("STONEAGE_8BITGO_APP_KEY")
 	OS.set_environment("STONEAGE_8BITGO_CLIENT_ID","")
+	OS.set_environment("STONEAGE_8BITGO_APP_KEY","")
+	var hello: Dictionary = hub.handle(1,{"type":"hello","protocol":1,"seq":1})
+	check(hello.ok and hello.login_required and hello.profiles.is_empty() and hello.allow_create and not hello.has("snapshot"),"isolated legacy fixture can test profile creation without exposing production profiles")
+	check(not hello.has("login_provider"),"8BitGo provider is omitted from the legacy-only test fixture")
+	OS.set_environment("STONEAGE_8BITGO_CLIENT_ID","app_stoneage_test")
+	var id_only: Dictionary = hub.handle(8,{"type":"hello","protocol":1})
+	check(not id_only.has("login_provider"),"an AppID alone never exposes a login button for a confidential client")
+	OS.set_environment("STONEAGE_8BITGO_APP_KEY", "synthetic-test-key-never-used-for-network")
+	var oauth_hello: Dictionary = hub.handle(9,{"type":"hello","protocol":1})
+	check(oauth_hello.get("login_provider",{}).get("client_id","")=="app_stoneage_test" and oauth_hello.login_provider.redirect_uri=="https://stoneage.8bitgo.com/8bitgo-oauth-callback.html" and not str(oauth_hello.login_provider).contains("synthetic-test-key"),"configured hello advertises the AppID and callback without exposing the AppKey")
+	var bad_oauth: Dictionary = await hub.login_8bitgo(10,{"type":"login_8bitgo","code":"short","code_verifier":"short"},WebSocketPeer.new())
+	check(not bad_oauth.ok and str(bad_oauth.reason).contains("授权码无效") and hub.profile_of(10).is_empty(),"short OAuth codes are rejected before external exchange")
+	OS.set_environment("STONEAGE_8BITGO_CLIENT_ID",previous_client_id)
+	OS.set_environment("STONEAGE_8BITGO_APP_KEY",previous_app_key)
 	var refused: Dictionary = hub.handle(1,{"type":"heal","seq":2})
 	check(not refused.ok and refused.get("login_required",false),"nothing else is accepted before a login")
 	var alice: Dictionary = hub.handle(1,{"type":"create_profile","name":"Alice","pin":"1111","seq":3})

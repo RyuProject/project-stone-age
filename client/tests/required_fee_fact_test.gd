@@ -3,7 +3,7 @@ extends "res://tests/required_fee_test.gd"
 ## as required_fee_test; explicit return doubles are labeled below. No sockets
 ## or frame sleeps; disk success fixtures always run the actual base writer.
 const Fact=preload("res://server/required_fee_fact.gd")
-const Hub=preload("res://server/profile_hub.gd")
+const Hub=preload("res://tests/support/test_profile_hub.gd")
 
 class ObservedBackend:
  extends Backend

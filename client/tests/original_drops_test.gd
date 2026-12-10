@@ -2,7 +2,7 @@ extends SceneTree
 ## Real catalog, sessions, backend and party host. Only clocks/connections are fixtures.
 const Catalog = preload("res://server/encounter_catalog.gd")
 const Backend = preload("res://server/backend.gd")
-const Hub = preload("res://server/profile_hub.gd")
+const Hub = preload("res://tests/support/test_profile_hub.gd")
 const Session = preload("res://server/game_session.gd")
 var failures := 0
 var folder := "user://original-drops-test"

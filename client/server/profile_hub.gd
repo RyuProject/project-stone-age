@@ -1,13 +1,10 @@
 extends Node
 const Clock=preload("res://scripts/clock.gd")
-## One server, many profiles (LAN phase 1, docs/development/lan-profiles.md):
-## every character in the accounts file (server/accounts.gd) gets its own
-## Backend, with its own save, save lock, automation, battle, pet logs,
-## restart-resume file and fast hunt share, all in this one process. A
-## connection logs into one profile (name + PIN, or a remembered device
-## token) and from then on its commands go to that profile's backend and it
-## receives only that profile's events. Several devices may log into the
-## same profile and drive it together, as with a lone server.
+## One server, many profiles: each account-backed character gets its own
+## Backend, save, save lock, automation and restart state. Online players
+## authenticate with 8BitGo OAuth or a device token issued after that login;
+## the legacy PIN commands are refused in production to keep identity tied to
+## the verified 8BitGo account.
 ##
 ## Backends open on their first login and then stay open, so automation goes
 ## on with nobody connected. A profile whose run was written down at the last
@@ -28,6 +25,7 @@ const Party = preload("res://server/party.gd")
 const PartyBattles = preload("res://server/party_battles.gd")
 const AutomationSettings = preload("res://scripts/automation_settings.gd")
 const EIGHTBITGO_ME_URL := "https://8bitgo.com/api/open/v1/me"
+const EIGHTBITGO_TOKEN_URL := "https://8bitgo.com/api/oauth/token"
 const DEFAULT_EIGHTBITGO_REDIRECT_URI := "https://stoneage.8bitgo.com/8bitgo-oauth-callback.html"
 
 var accounts
@@ -63,6 +61,10 @@ var _party_tick_msec := -100000
 var _stopped := false
 ## 每连接一个登录请求；全局并发上限避免未登录连接借身份校验放大外部请求。
 var _oauth_pending: Dictionary = {}
+
+## 只给测试夹具保留旧协议入口，让历史玩法测试能构建隔离角色；正式 ProfileHub 必须拒绝 PIN 协议。
+func _legacy_pin_protocol_enabled() -> bool:
+	return false
 
 func _init(accounts_path: String = "", fake_clock: Callable = Callable()) -> void:
 	accounts = Accounts.new(accounts_path,fake_clock)
@@ -141,18 +143,18 @@ func connections_of(id: String) -> Array:
 		if str(_connections[connection].id)==id:result.append(connection)
 	return result
 
-## One command from a connection. Before a login only hello, login,
-## create_profile and ping are accepted.
+## One command from a connection. A production profile can only be entered by
+## 8BitGo OAuth or its remembered device token; the old PIN commands fail closed.
 func handle(connection: int, command: Dictionary) -> Dictionary:
 	var type := str(command.get("type",""))
 	var reply: Dictionary
 	match type:
 		"ping":reply = {"ok":true}
 		"hello":reply = _hello(connection,command)
-		"login":reply = _login(connection,command)
-		"create_profile":reply = _create(connection,command)
+		"login":reply = _login(connection,command) if _legacy_pin_protocol_enabled() else _legacy_pin_refusal(command,"PIN 登录")
+		"create_profile":reply = _create(connection,command) if _legacy_pin_protocol_enabled() else _legacy_pin_refusal(command,"手动建角")
 		"logout":reply = _logout(connection)
-		"profiles":reply = {"ok":true,"profiles":_listing(),"allow_create":accounts.allow_create()}
+		"profiles":reply = {"ok":true,"profiles":_listing(),"allow_create":accounts.allow_create()} if _legacy_pin_protocol_enabled() else _legacy_pin_refusal(command,"角色列表查询")
 		"say":reply = _say(connection,command)
 		"turn":reply = _turn(connection,command)
 		"party_switch","party_share_exp","party_join","party_leave","party_kick","party_disband":reply = _party_command(connection,type,command)
@@ -175,6 +177,11 @@ func handle(connection: int, command: Dictionary) -> Dictionary:
 	reply.seq = command.get("seq",0)
 	reply.type = "ack" if reply.get("ok",false) else "rejected"
 	reply.v = Backend.PROTOCOL
+	return reply
+
+func _legacy_pin_refusal(command: Dictionary, action: String) -> Dictionary:
+	var reply := _oauth_reply(command,"此服务器仅支持 8BitGo 邮箱验证码登录；%s已停用。" % action)
+	reply.login_required = true
 	return reply
 
 # Connection-map retirement guards. No PIN/token policy or account schema change.
@@ -243,37 +250,52 @@ func _hello(connection: int, command: Dictionary) -> Dictionary:
 	var login = command.get("login",{})
 	var reason := ""
 	if login is Dictionary and not str(login.get("token","")).is_empty():
-		var checked: Dictionary = accounts.verify_token(str(login.get("name","")),str(login.token))
-		if checked.ok:return _enter(connection,checked.entry,str(login.token))
-		reason = str(checked.reason)
-	var reply := {"ok":true,"login_required":true,"profiles":_listing(),"allow_create":accounts.allow_create()}
+		var remembered_token := str(login.token)
+		var checked: Dictionary = accounts.verify_token(str(login.get("name","")),remembered_token)
+		if checked.ok:
+			if not str(checked.entry.get("8bitgo_subject_hash","")).is_empty():return _enter(connection,checked.entry,remembered_token)
+			# 老 PIN 账号可能也有本地记住令牌；立即作废，防止它绕过新的 8BitGo 认证要求。
+			accounts.revoke_token(str(checked.entry.id),remembered_token)
+			reason = "旧 PIN 设备登录已停用，请使用 8BitGo 邮箱验证码重新登录。"
+		else:
+			reason = str(checked.reason)
+	var reply := {"ok":true,"login_required":true}
+	if _legacy_pin_protocol_enabled():
+		reply.profiles = _listing()
+		reply.allow_create = accounts.allow_create()
 	var provider := _8bitgo_login_provider()
 	if not provider.is_empty():reply.login_provider = provider
+	else:reply.auth_error = "服务器未完成 8BitGo AppID / AppKey 配置，请联系管理员。"
 	if not reason.is_empty():reply.reason = reason
 	return reply
 
 func _8bitgo_login_provider() -> Dictionary:
 	var client_id := OS.get_environment("STONEAGE_8BITGO_CLIENT_ID").strip_edges()
-	if client_id.is_empty() or client_id.length() > 128:return {}
+	# 机密客户端必须由服务器保管 AppKey 并兑换授权码，不能把它交给浏览器。
+	var app_key := OS.get_environment("STONEAGE_8BITGO_APP_KEY").strip_edges()
+	if client_id.is_empty() or app_key.is_empty():return {}
 	var redirect_uri := OS.get_environment("STONEAGE_8BITGO_REDIRECT_URI").strip_edges()
 	if redirect_uri.is_empty():redirect_uri = DEFAULT_EIGHTBITGO_REDIRECT_URI
 	if not redirect_uri.begins_with("https://") or redirect_uri.contains("#"):return {}
 	return {"name":"8BitGo","client_id":client_id,"redirect_uri":redirect_uri}
 
-## OAuth 登录必须异步向固定的 8BitGo 身份端点验令牌；不信任客户端发来的 user_id。
+## OAuth 登录由服务器兑换一次性授权码，再向固定身份端点验令牌；不信任客户端发来的 user_id。
 func login_8bitgo(connection: int, command: Dictionary, transport: WebSocketPeer) -> Dictionary:
-	var token := str(command.get("token",""))
+	var code := str(command.get("code",""))
+	var verifier := str(command.get("code_verifier",""))
 	var provider := _8bitgo_login_provider()
 	var failure := ""
 	if provider.is_empty():failure = "8BitGo 账号登录尚未配置。"
 	elif not _connections.get(connection,{}).is_empty():failure = "此连接已经登录。"
 	elif _oauth_pending.has(connection):failure = "正在验证登录，请稍候。"
 	elif _oauth_pending.size() >= 4:failure = "登录请求较多，请稍后重试。"
-	elif token.length() < 32 or token.length() > 16384 or RegEx.create_from_string("^[A-Za-z0-9._~-]+$").search(token)==null:
-		failure = "8BitGo 登录令牌无效，请重新授权。"
+	elif code.length() < 16 or code.length() > 512 or RegEx.create_from_string("^[A-Za-z0-9._~-]+$").search(code)==null:
+		failure = "8BitGo 授权码无效，请重新授权。"
+	elif verifier.length() < 43 or verifier.length() > 128 or RegEx.create_from_string("^[A-Za-z0-9._~-]+$").search(verifier)==null:
+		failure = "8BitGo PKCE 校验值无效，请重新授权。"
 	if not failure.is_empty():return _oauth_reply(command,failure)
 	_oauth_pending[connection] = true
-	var identity := await _verify_8bitgo_token(token,str(provider.client_id))
+	var identity := await _exchange_8bitgo_code(code,verifier,provider)
 	_oauth_pending.erase(connection)
 	# 授权期间玩家可能关闭页面；断开的连接不能触发建档或留下孤立会话。
 	if not is_instance_valid(transport) or transport.get_ready_state()!=WebSocketPeer.STATE_OPEN:return {}
@@ -290,6 +312,43 @@ func login_8bitgo(connection: int, command: Dictionary, transport: WebSocketPeer
 	reply.type = "ack"
 	reply.v = Backend.PROTOCOL
 	return reply
+
+func _exchange_8bitgo_code(code: String, verifier: String, provider: Dictionary) -> Dictionary:
+	var app_key := OS.get_environment("STONEAGE_8BITGO_APP_KEY").strip_edges()
+	if app_key.is_empty():return {"ok":false,"reason":"8BitGo 账号登录尚未配置。"}
+	var fields := {
+		"grant_type":"authorization_code",
+		"client_id":str(provider.client_id),
+		"client_secret":app_key,
+		"redirect_uri":str(provider.redirect_uri),
+		"code":code,
+		"code_verifier":verifier,
+	}
+	var pairs := PackedStringArray()
+	for key in fields:
+		pairs.append(str(key).uri_encode()+"="+str(fields[key]).uri_encode())
+	var request := HTTPRequest.new()
+	request.timeout = 8.0
+	request.max_redirects = 0
+	request.body_size_limit = 65536
+	add_child(request)
+	var err := request.request(EIGHTBITGO_TOKEN_URL,["Accept: application/json","Content-Type: application/x-www-form-urlencoded"],HTTPClient.METHOD_POST,"&".join(pairs))
+	if err!=OK:
+		request.queue_free()
+		return {"ok":false,"reason":"无法连接 8BitGo 完成登录，请重试。"}
+	var outcome: Array = await request.request_completed
+	request.queue_free()
+	if outcome.size()<4 or int(outcome[0])!=HTTPRequest.RESULT_SUCCESS:
+		return {"ok":false,"reason":"8BitGo 令牌兑换失败，请重试。"}
+	if int(outcome[1])!=200:
+		return {"ok":false,"reason":"8BitGo 授权码已失效或未获授权，请重新登录。"}
+	var body: Variant = JSON.parse_string((outcome[3] as PackedByteArray).get_string_from_utf8())
+	if not body is Dictionary:
+		return {"ok":false,"reason":"8BitGo 令牌服务返回了无效响应。"}
+	var token := str(body.get("access_token",""))
+	if token.length()<32 or token.length()>16384 or RegEx.create_from_string("^[A-Za-z0-9._~-]+$").search(token)==null:
+		return {"ok":false,"reason":"8BitGo 没有返回有效的登录令牌。"}
+	return await _verify_8bitgo_token(token,str(provider.client_id))
 
 func _verify_8bitgo_token(token: String, expected_client_id: String) -> Dictionary:
 	var request := HTTPRequest.new()
@@ -359,10 +418,11 @@ func _logout(connection:int)->Dictionary:
 	f.accounts.revoke_token(id,old_token)
 	if not _connection_current(f):return _connection_superseded(f)
 	if not _disconnect_owned(f):return _connection_superseded(f)
-	var listing:Array=_listing()
-	if not _connection_current(f):return _connection_superseded(f)
 	_connection_done(f)
-	return {"ok":true,"profiles":listing,"allow_create":accounts.allow_create()}
+	if _legacy_pin_protocol_enabled():return {"ok":true,"profiles":_listing(),"allow_create":accounts.allow_create()}
+	var logged_out := _hello(connection,{"protocol":Backend.PROTOCOL})
+	logged_out.ok = true
+	return logged_out
 
 func _enter(connection:int,entry:Dictionary,token:String)->Dictionary:
 	var f:Dictionary=_connection_call(connection)

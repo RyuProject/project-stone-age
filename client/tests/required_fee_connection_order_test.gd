@@ -1,5 +1,5 @@
 extends "res://tests/required_fee_test.gd"
-const Hub=preload("res://server/profile_hub.gd")
+const Hub=preload("res://tests/support/test_profile_hub.gd")
 const Presence=preload("res://server/presence.gd")
 # Account authentication/storage is not under test. Only actual connection lifecycle bodies.
 class TraceAccounts extends RefCounted:
