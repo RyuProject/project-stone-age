@@ -29,6 +29,15 @@ mkdir -p build/web-export
 # sound alive across system audio interruptions (web/audio_session.js) and
 # caches packs outside user:// (web/pack_store.js).
 cp web/audio_session.js web/pack_store.js web/8bitgo-oauth-callback.html web/8bitgo-oauth-callback.js web/_headers build/web-export/
+# Pages 单文件上限为 25 MiB；浏览器会按 Content-Encoding 自动解压回 wasm 字节。
+gzip -n -9 -c build/web-export/index.wasm > build/web-export/index.wasm.gz
+wasm_bytes=$(wc -c < build/web-export/index.wasm.gz)
+if [ "$wasm_bytes" -gt 26214400 ]; then
+  echo "Compressed index.wasm still exceeds Cloudflare Pages' 25 MiB file limit." >&2
+  exit 1
+fi
+mv build/web-export/index.wasm.gz build/web-export/index.wasm
+printf '\n/index.wasm\n  Content-Encoding: gzip\n' >> build/web-export/_headers
 # Packs are built beside the served set and swapped in only when complete, so
 # a failed or interrupted build never leaves a page without packs.json. The new
 # set starts as a copy-on-write clone of the served one; unchanged packs stay.
