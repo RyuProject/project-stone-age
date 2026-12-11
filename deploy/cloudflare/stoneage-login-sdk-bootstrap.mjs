@@ -1,6 +1,5 @@
 const PAGES_ORIGIN = 'https://8bitgo-stone-age.pages.dev'
-const OLD_SDK_URL = 'https://8bitgo.com/html5-api/8bitgo-game-sdk.js?v=account-login-2'
-const NEW_SDK_URL = 'https://8bitgo.com/html5-api/8bitgo-game-sdk.js?v=account-login-3'
+const SDK_SOURCE_URL = 'https://8bitgo.com/html5-api/8bitgo-game-sdk.js?v=account-login-3'
 
 async function fetchPage(request) {
   const incoming = new URL(request.url)
@@ -20,6 +19,55 @@ function uncachedHeaders(response) {
   headers.set('Cache-Control', 'no-store')
   headers.set('CDN-Cache-Control', 'no-store')
   return headers
+}
+
+async function fetchGameSdk() {
+  const cache = globalThis.caches?.default
+  const cacheKey = new Request(SDK_SOURCE_URL)
+  if (cache) {
+    try {
+      const cached = await cache.match(cacheKey)
+      if (cached) return cached.text()
+    } catch {
+      // 边缘缓存不可用时仍从官方静态地址取脚本，不能因此拦住游戏页。
+    }
+  }
+
+  const upstream = await fetch(SDK_SOURCE_URL, { headers: { Accept: 'application/javascript' } })
+  const contentType = upstream.headers.get('content-type') || ''
+  if (!upstream.ok || !/(?:java|ecma)script/i.test(contentType)) {
+    throw new Error(`8BitGo game SDK returned HTTP ${upstream.status} with ${contentType || 'no content type'}`)
+  }
+  const source = await upstream.text()
+  // 登录必须拿到带 PKCE 客户端的 SDK；旧版脚本不能当成登录成功。
+  if (!source.includes('EightBitGoGameSDK') || !source.includes('createLoginClient')) {
+    throw new Error('8BitGo game SDK does not include the account login client')
+  }
+
+  if (cache) {
+    try {
+      await cache.put(cacheKey, new Response(source, {
+        headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=86400' },
+      }))
+    } catch {
+      // 缓存写入失败只影响下次速度，不影响这次开局。
+    }
+  }
+  return source
+}
+
+function inlineGameSdk(html, source) {
+  const nonce = html.match(/<script\b[^>]*\bnonce=(["'])([^"']+)\1/i)?.[2] || ''
+  const nonceAttr = /^[A-Za-z0-9+/_=-]+$/.test(nonce) ? ` nonce="${nonce}"` : ''
+  const safeSource = source.replace(/<\/script/gi, '<\\/script')
+  const inlineTag = `<script${nonceAttr} data-8bitgo-game-sdk="1">${safeSource}</script>`
+  const sdkTag = /<script\b(?=[^>]*\bsrc=["']https:\/\/8bitgo\.com\/html5-api\/8bitgo-game-sdk\.js(?:\?[^"']*)?["'])[^>]*>\s*<\/script>/i
+  const replaced = html.replace(sdkTag, inlineTag)
+  if (replaced !== html) return replaced
+
+  // Pages 更新模板时若忘了加 SDK 标签，也要在 Godot 入口前恢复它，避免只剩无法登录的按钮。
+  const gameTag = /<script\b(?=[^>]*\bsrc=["'](?:\/)?index\.js(?:\?[^"']*)?["'])[^>]*>\s*<\/script>/i
+  return html.replace(gameTag, `${inlineTag}$&`)
 }
 
 export default {
@@ -45,10 +93,14 @@ export default {
     }
 
     const html = await upstream.text()
-    const rewritten = html
-      .replaceAll(OLD_SDK_URL, NEW_SDK_URL)
-      // 登录 SDK 必须先于游戏脚本完成初始化，避免玩家在 defer 请求结束前点击登录。
-      .replace(/(<script\b[^>]*\bsrc=["']https:\/\/8bitgo\.com\/html5-api\/8bitgo-game-sdk\.js\?v=account-login-3["'][^>]*)\s+defer(?=[\s>])/i, '$1')
+    let rewritten = html
+    try {
+      const sdkSource = await fetchGameSdk()
+      rewritten = inlineGameSdk(html, sdkSource)
+    } catch (error) {
+      // 登录 SDK 失败时保留游戏本体可玩，并留下清楚的原因供后续诊断。
+      console.error('[Stone Age] 8BitGo 登录 SDK 加载失败', error)
+    }
     return new Response(rewritten, {
       status: upstream.status,
       headers: uncachedHeaders(upstream),
