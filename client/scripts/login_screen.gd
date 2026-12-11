@@ -93,8 +93,14 @@ func submit_8bitgo() -> void:
 	var js := """
 		(async function () {
 			try {
-				const sdk = window.EightBitGoGameSDK;
-				if (!sdk || typeof sdk.createLoginClient !== 'function') throw new Error('8BitGo 登录 SDK 尚未加载');
+				const sdk = await (async function waitForSdk() {
+					const deadline = Date.now() + 5000;
+					while (!window.EightBitGoGameSDK || typeof window.EightBitGoGameSDK.createLoginClient !== 'function') {
+						if (Date.now() >= deadline) throw new Error('8BitGo 登录 SDK 未加载，请刷新游戏后重试');
+						await new Promise(resolve => setTimeout(resolve, 100));
+					}
+					return window.EightBitGoGameSDK;
+				})();
 				const result = await sdk.createLoginClient(%s).login();
 				window.stoneAge8BitGoLoginDone(JSON.stringify({ok:true,code:result.code,verifier:result.codeVerifier}));
 			} catch (error) {
