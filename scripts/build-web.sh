@@ -28,7 +28,7 @@ mkdir -p build/web-export
 # Loaded in <head> before the engine (export preset html/head_include): keeps
 # sound alive across system audio interruptions (web/audio_session.js) and
 # caches packs outside user:// (web/pack_store.js).
-cp web/audio_session.js web/pack_store.js web/8bitgo-oauth-callback.html web/8bitgo-oauth-callback.js web/_headers build/web-export/
+cp web/server_address.js web/audio_session.js web/pack_store.js web/8bitgo-oauth-callback.html web/8bitgo-oauth-callback.js web/_headers build/web-export/
 # Pages 单文件上限为 25 MiB；浏览器会按 Content-Encoding 自动解压回 wasm 字节。
 gzip -n -9 -c build/web-export/index.wasm > build/web-export/index.wasm.gz
 wasm_bytes=$(wc -c < build/web-export/index.wasm.gz)
